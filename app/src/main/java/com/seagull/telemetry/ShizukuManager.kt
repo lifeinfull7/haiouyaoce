@@ -53,7 +53,7 @@ class ShizukuManager(private val context: Context) {
             .daemon(false)
             .processNameSuffix("seagull_shell")
             .debuggable(false)
-            .version(10005)
+            .version(10006)
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -219,7 +219,7 @@ class ShizukuManager(private val context: Context) {
                     appLabel = label,
                     isDisabled = pkg in disabledSet
                 )
-            }
+            }.sortedBy { it.isDisabled }
         }
 
         ScanSnapshot(

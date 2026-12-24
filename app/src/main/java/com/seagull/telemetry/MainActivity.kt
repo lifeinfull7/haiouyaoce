@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -105,10 +106,9 @@ private fun copyPackageName(context: Context, pkg: String) {
 @Composable
 fun ListTypeTabs(
     activeTab: PackageListType,
-    componentsCount: Int,
-    appsCount: Int,
-    preinstalledCount: Int,
-    countSuffix: String,
+    componentsSubtitle: String,
+    appsSubtitle: String,
+    preinstalledSubtitle: String,
     onSelect: (PackageListType) -> Unit
 ) {
     Surface(
@@ -123,10 +123,10 @@ fun ListTypeTabs(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             listOf(
-                PackageListType.SYSTEM_COMPONENTS to componentsCount,
-                PackageListType.SYSTEM_APPS to appsCount,
-                PackageListType.PREINSTALLED_APPS to preinstalledCount
-            ).forEach { (type, count) ->
+                PackageListType.SYSTEM_COMPONENTS to componentsSubtitle,
+                PackageListType.SYSTEM_APPS to appsSubtitle,
+                PackageListType.PREINSTALLED_APPS to preinstalledSubtitle
+            ).forEach { (type, subtitle) ->
                 val selected = activeTab == type
                 Surface(
                     color = if (selected) CardGreen else Color.Transparent,
@@ -149,7 +149,7 @@ fun ListTypeTabs(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "$count$countSuffix",
+                            text = subtitle,
                             fontSize = 11.sp,
                             color = if (selected) DarkGreenText.copy(alpha = 0.8f) else MutedText.copy(alpha = 0.8f),
                             maxLines = 1
@@ -184,6 +184,7 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
     var scanSnapshot by remember { mutableStateOf(ScanSnapshot()) }
     var selectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isScanning by remember { mutableStateOf(false) }
+    var scrollTopTrigger by remember { mutableStateOf(0) }
 
     val activeDetectedList = when (activeTab) {
         PackageListType.SYSTEM_COMPONENTS -> scanSnapshot.systemComponents
@@ -191,7 +192,14 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
         PackageListType.PREINSTALLED_APPS -> scanSnapshot.preinstalledApps
     }
 
-    fun triggerScan() {
+    val componentsTotal = systemComponentPackages.size
+    val componentsCleaned = (componentsTotal - scanSnapshot.systemComponents.count { !it.isDisabled }).coerceAtLeast(0)
+    val appsTotal = systemAppPackages.size
+    val appsCleaned = (appsTotal - scanSnapshot.systemApps.count { !it.isDisabled }).coerceAtLeast(0)
+    val preinstalledTotal = preinstalledAppPackages.size
+    val preinstalledCleaned = (preinstalledTotal - scanSnapshot.preinstalledApps.count { !it.isDisabled }).coerceAtLeast(0)
+
+    fun triggerScan(scrollToTop: Boolean = false) {
         scope.launch {
             isScanning = true
             val result = shizukuManager.scanAllTargets(
@@ -207,11 +215,14 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
             }.map { it.packageName }.toSet()
             selectedPackages = selectedPackages.intersect(activePkgs)
             isScanning = false
+            if (scrollToTop) {
+                scrollTopTrigger++
+            }
         }
     }
 
     LaunchedEffect(status, systemComponentPackages, systemAppPackages, preinstalledAppPackages) {
-        triggerScan()
+        triggerScan(scrollToTop = true)
     }
 
     when (currentPage) {
@@ -219,13 +230,17 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
             status = status,
             lastError = lastError,
             activeTab = activeTab,
-            componentsInstalledCount = scanSnapshot.systemComponents.size,
-            appsInstalledCount = scanSnapshot.systemApps.size,
-            preinstalledInstalledCount = scanSnapshot.preinstalledApps.size,
+            componentsCleanedCount = componentsCleaned,
+            componentsTotalCount = componentsTotal,
+            appsCleanedCount = appsCleaned,
+            appsTotalCount = appsTotal,
+            preinstalledCleanedCount = preinstalledCleaned,
+            preinstalledTotalCount = preinstalledTotal,
             detectedList = activeDetectedList,
             selectedPackages = selectedPackages,
             historyCount = historyRecords.size,
             isScanning = isScanning,
+            scrollTopTrigger = scrollTopTrigger,
             onSwitchTab = { newTab ->
                 if (activeTab != newTab) {
                     activeTab = newTab
@@ -239,12 +254,12 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
             },
             onRefresh = {
                 shizukuManager.refreshStatus(forceRebind = true)
-                triggerScan()
+                triggerScan(scrollToTop = true)
             },
             onStatusCardClick = {
                 when (status) {
                     ShizukuStatus.CONNECTED -> {
-                        triggerScan()
+                        triggerScan(scrollToTop = true)
                     }
                     ShizukuStatus.NO_PERMISSION -> {
                         shizukuManager.requestPermission()
@@ -294,7 +309,7 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
                     }
                     Toast.makeText(context, "停用成功：${succeeded.size} / ${results.size}", Toast.LENGTH_SHORT).show()
                     selectedPackages = emptySet()
-                    triggerScan()
+                    triggerScan(scrollToTop = true)
                 }
             },
             onUninstallSelected = {
@@ -310,7 +325,7 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
                     }
                     Toast.makeText(context, "卸载成功：${succeeded.size} / ${results.size}", Toast.LENGTH_SHORT).show()
                     selectedPackages = emptySet()
-                    triggerScan()
+                    triggerScan(scrollToTop = true)
                 }
             }
         )
@@ -383,7 +398,7 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
             onSwitchTab = { historyTab = it },
             onBack = {
                 currentPage = "home"
-                triggerScan()
+                triggerScan(scrollToTop = true)
             },
             onRestoreOne = { record ->
                 scope.launch {
@@ -423,13 +438,17 @@ fun HomeScreen(
     status: ShizukuStatus,
     lastError: String?,
     activeTab: PackageListType,
-    componentsInstalledCount: Int,
-    appsInstalledCount: Int,
-    preinstalledInstalledCount: Int,
+    componentsCleanedCount: Int,
+    componentsTotalCount: Int,
+    appsCleanedCount: Int,
+    appsTotalCount: Int,
+    preinstalledCleanedCount: Int,
+    preinstalledTotalCount: Int,
     detectedList: List<DetectedComponent>,
     selectedPackages: Set<String>,
     historyCount: Int,
     isScanning: Boolean,
+    scrollTopTrigger: Int,
     onSwitchTab: (PackageListType) -> Unit,
     onOpenChecklist: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -441,6 +460,22 @@ fun HomeScreen(
     onUninstallSelected: () -> Unit
 ) {
     var showConfirmUninstall by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(activeTab, scrollTopTrigger) {
+        listState.scrollToItem(0)
+    }
+
+    val activeCleaned = when (activeTab) {
+        PackageListType.SYSTEM_COMPONENTS -> componentsCleanedCount
+        PackageListType.SYSTEM_APPS -> appsCleanedCount
+        PackageListType.PREINSTALLED_APPS -> preinstalledCleanedCount
+    }
+    val activeTotal = when (activeTab) {
+        PackageListType.SYSTEM_COMPONENTS -> componentsTotalCount
+        PackageListType.SYSTEM_APPS -> appsTotalCount
+        PackageListType.PREINSTALLED_APPS -> preinstalledTotalCount
+    }
 
     Scaffold(
         containerColor = BgSurface,
@@ -568,8 +603,8 @@ fun HomeScreen(
                         }
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = if (isScanning) "扫描中..." else "${detectedList.size} 个已安装",
-                            fontSize = 34.sp,
+                            text = if (isScanning) "扫描中..." else "$activeCleaned/$activeTotal",
+                            fontSize = 36.sp,
                             fontWeight = FontWeight.Bold,
                             color = DarkGreenText
                         )
@@ -616,10 +651,9 @@ fun HomeScreen(
 
             ListTypeTabs(
                 activeTab = activeTab,
-                componentsCount = componentsInstalledCount,
-                appsCount = appsInstalledCount,
-                preinstalledCount = preinstalledInstalledCount,
-                countSuffix = " 个",
+                componentsSubtitle = "$componentsCleanedCount/$componentsTotalCount",
+                appsSubtitle = "$appsCleanedCount/$appsTotalCount",
+                preinstalledSubtitle = "$preinstalledCleanedCount/$preinstalledTotalCount",
                 onSelect = onSwitchTab
             )
 
@@ -673,6 +707,7 @@ fun HomeScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 24.dp)
@@ -872,10 +907,9 @@ fun HistoryScreen(
 
             ListTypeTabs(
                 activeTab = activeTab,
-                componentsCount = componentsCount,
-                appsCount = appsCount,
-                preinstalledCount = preinstalledCount,
-                countSuffix = " 条",
+                componentsSubtitle = "$componentsCount 条",
+                appsSubtitle = "$appsCount 条",
+                preinstalledSubtitle = "$preinstalledCount 条",
                 onSelect = onSwitchTab
             )
 
@@ -1102,10 +1136,9 @@ fun ChecklistScreen(
 
             ListTypeTabs(
                 activeTab = activeTab,
-                componentsCount = systemComponents.size,
-                appsCount = systemApps.size,
-                preinstalledCount = preinstalledApps.size,
-                countSuffix = " 项",
+                componentsSubtitle = "${systemComponents.size} 项",
+                appsSubtitle = "${systemApps.size} 项",
+                preinstalledSubtitle = "${preinstalledApps.size} 项",
                 onSelect = onSwitchTab
             )
 
