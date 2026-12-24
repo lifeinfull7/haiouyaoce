@@ -1,0 +1,146 @@
+package com.seagull.telemetry
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class CleanupAction {
+    UNINSTALLED,
+    DISABLED
+}
+
+data class CleanupRecord(
+    val packageName: String,
+    val appLabel: String,
+    val action: CleanupAction,
+    val timestamp: Long
+)
+
+object TelemetryRepository {
+    private const val PREF_NAME = "seagull_telemetry_prefs"
+    private const val KEY_PACKAGES = "target_packages"
+    private const val KEY_HISTORY = "cleanup_history"
+
+    val DEFAULT_PACKAGES: List<String> = listOf(
+        "com.coloros.healthcheck",
+        "com.coloros.activation",
+        "com.coloros.logkit",
+        "com.nearme.romupdate",
+        "com.coloros.healthservice",
+        "com.coloros.bootreg",
+        "com.realme.wellbeing",
+        "com.heytap.market",
+        "com.oppo.tzupdate",
+        "com.oppo.nhs",
+        "com.heytap.mcs",
+        "com.google.android.feedback",
+        "com.oplus.oscenter",
+        "com.nearme.statistics.rom",
+        "com.oplus.postmanservice",
+        "com.coloros.focusmode",
+        "com.rongcard.eidapi",
+        "com.tencent.soter.soterserver",
+        "com.google.android.captiveportallogin",
+        "com.google.android.ims",
+        "com.qualcomm.qti.devicestatisticsservice",
+        "com.oplus.crashbox",
+        "com.oplus.deepthinker",
+        "com.oplus.eid",
+        "com.facebook.system",
+        "com.facebook.appmanager",
+        "com.facebook.services",
+        "com.oplus.geoiptime",
+        "com.google.android.gms.location.history",
+        "com.android.hotwordenrollment.okgoogle",
+        "com.amazon.appmanager",
+        "com.oplus.obrain",
+        "com.android.theme.color.ocean",
+        "com.oplus.onetrace",
+        "com.coloros.ocs.opencapabilityservice",
+        "com.heytap.openid",
+        "com.netflix.partner.activation",
+        "com.oplus.powermonitor",
+        "com.google.mainline.telemetry"
+    )
+
+    fun loadPackages(context: Context): List<String> {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getStringSet(KEY_PACKAGES, null)
+        return if (saved == null) DEFAULT_PACKAGES else saved.sorted()
+    }
+
+    fun savePackages(context: Context, packages: List<String>) {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putStringSet(KEY_PACKAGES, packages.toSet()).apply()
+    }
+
+    fun resetToDefault(context: Context): List<String> {
+        savePackages(context, DEFAULT_PACKAGES)
+        return DEFAULT_PACKAGES
+    }
+
+    fun parsePackagesInput(raw: String): List<String> {
+        val pkgRegex = Regex("[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+")
+        return pkgRegex.findAll(raw).map { it.value.trim() }.distinct().toList()
+    }
+
+    fun loadHistory(context: Context): List<CleanupRecord> {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    add(
+                        CleanupRecord(
+                            packageName = obj.getString("pkg"),
+                            appLabel = obj.optString("label", obj.getString("pkg")),
+                            action = runCatching {
+                                CleanupAction.valueOf(obj.getString("action"))
+                            }.getOrDefault(CleanupAction.UNINSTALLED),
+                            timestamp = obj.optLong("time", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }.sortedByDescending { it.timestamp }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveHistory(context: Context, records: List<CleanupRecord>) {
+        val array = JSONArray()
+        records.forEach { record ->
+            array.put(
+                JSONObject().apply {
+                    put("pkg", record.packageName)
+                    put("label", record.appLabel)
+                    put("action", record.action.name)
+                    put("time", record.timestamp)
+                }
+            )
+        }
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_HISTORY, array.toString())
+            .apply()
+    }
+
+    fun addHistoryRecords(context: Context, newRecords: List<CleanupRecord>): List<CleanupRecord> {
+        val existing = loadHistory(context).associateBy { it.packageName }.toMutableMap()
+        newRecords.forEach { existing[it.packageName] = it }
+        val merged = existing.values.sortedByDescending { it.timestamp }
+        saveHistory(context, merged)
+        return merged
+    }
+
+    fun removeHistoryRecord(context: Context, packageName: String): List<CleanupRecord> {
+        val updated = loadHistory(context).filterNot { it.packageName == packageName }
+        saveHistory(context, updated)
+        return updated
+    }
+
+    fun clearHistory(context: Context): List<CleanupRecord> {
+        saveHistory(context, emptyList())
+        return emptyList()
+    }
+}

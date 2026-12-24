@@ -1,0 +1,938 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.seagull.telemetry
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val BgSurface = Color(0xFFF8FBF3)
+private val CardGreen = Color(0xFFD5EFA9)
+private val PillGreen = Color(0xFFC1DF92)
+private val DarkGreenText = Color(0xFF1A2E05)
+private val MutedText = Color(0xFF5A6351)
+private val SubtleBtnBg = Color(0xFFEAEFE4)
+
+class MainActivity : ComponentActivity() {
+    private lateinit var shizukuManager: ShizukuManager
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+        shizukuManager = ShizukuManager(applicationContext)
+        shizukuManager.register()
+
+        setContent {
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    primary = Color(0xFF3E6900),
+                    surface = BgSurface,
+                    background = BgSurface
+                )
+            ) {
+                SeagullTelemetryApp(shizukuManager)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        shizukuManager.unregister()
+    }
+}
+
+private fun copyPackageName(context: Context, pkg: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("package", pkg))
+    Toast.makeText(context, "已复制：$pkg", Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val status by shizukuManager.status.collectAsState()
+
+    var currentPage by remember { mutableStateOf("home") }
+    var targetPackages by remember { mutableStateOf(TelemetryRepository.loadPackages(context)) }
+    var historyRecords by remember { mutableStateOf(TelemetryRepository.loadHistory(context)) }
+    var detectedList by remember { mutableStateOf<List<DetectedComponent>>(emptyList()) }
+    var selectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isScanning by remember { mutableStateOf(false) }
+
+    fun triggerScan() {
+        scope.launch {
+            isScanning = true
+            detectedList = shizukuManager.scanInstalledTargets(targetPackages)
+            selectedPackages = selectedPackages.intersect(detectedList.map { it.packageName }.toSet())
+            isScanning = false
+        }
+    }
+
+    LaunchedEffect(status, targetPackages) {
+        triggerScan()
+    }
+
+    when (currentPage) {
+        "home" -> HomeScreen(
+            status = status,
+            detectedList = detectedList,
+            selectedPackages = selectedPackages,
+            historyCount = historyRecords.size,
+            isScanning = isScanning,
+            onOpenChecklist = { currentPage = "checklist" },
+            onOpenHistory = { currentPage = "history" },
+            onRefresh = {
+                shizukuManager.refreshStatus()
+                triggerScan()
+            },
+            onStatusCardClick = {
+                if (status != ShizukuStatus.CONNECTED) {
+                    shizukuManager.requestPermission()
+                }
+            },
+            onToggleSelect = { pkg ->
+                selectedPackages = if (pkg in selectedPackages) {
+                    selectedPackages - pkg
+                } else {
+                    selectedPackages + pkg
+                }
+            },
+            onToggleSelectAll = {
+                selectedPackages = if (selectedPackages.size == detectedList.size && detectedList.isNotEmpty()) {
+                    emptySet()
+                } else {
+                    detectedList.map { it.packageName }.toSet()
+                }
+            },
+            onDisableSelected = {
+                scope.launch {
+                    val labelMap = detectedList.associate { it.packageName to it.appLabel }
+                    val results = shizukuManager.disablePackages(selectedPackages.toList())
+                    val now = System.currentTimeMillis()
+                    val succeeded = results.filterValues { it }.keys.map { pkg ->
+                        CleanupRecord(pkg, labelMap[pkg] ?: pkg, CleanupAction.DISABLED, now)
+                    }
+                    if (succeeded.isNotEmpty()) {
+                        historyRecords = TelemetryRepository.addHistoryRecords(context, succeeded)
+                    }
+                    Toast.makeText(context, "停用成功：${succeeded.size} / ${results.size}", Toast.LENGTH_SHORT).show()
+                    selectedPackages = emptySet()
+                    triggerScan()
+                }
+            },
+            onUninstallSelected = {
+                scope.launch {
+                    val labelMap = detectedList.associate { it.packageName to it.appLabel }
+                    val results = shizukuManager.uninstallPackages(selectedPackages.toList())
+                    val now = System.currentTimeMillis()
+                    val succeeded = results.filterValues { it }.keys.map { pkg ->
+                        CleanupRecord(pkg, labelMap[pkg] ?: pkg, CleanupAction.UNINSTALLED, now)
+                    }
+                    if (succeeded.isNotEmpty()) {
+                        historyRecords = TelemetryRepository.addHistoryRecords(context, succeeded)
+                    }
+                    Toast.makeText(context, "卸载成功：${succeeded.size} / ${results.size}", Toast.LENGTH_SHORT).show()
+                    selectedPackages = emptySet()
+                    triggerScan()
+                }
+            }
+        )
+
+        "checklist" -> ChecklistScreen(
+            packages = targetPackages,
+            installedSet = detectedList.map { it.packageName }.toSet(),
+            onBack = { currentPage = "home" },
+            onAddPackages = { rawInput ->
+                val parsed = TelemetryRepository.parsePackagesInput(rawInput)
+                val toAdd = parsed.filter { it !in targetPackages }
+                if (toAdd.isNotEmpty()) {
+                    val updated = toAdd + targetPackages
+                    targetPackages = updated
+                    TelemetryRepository.savePackages(context, updated)
+                    Toast.makeText(context, "已新增 ${toAdd.size} 个包名", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "未发现可添加的新包名", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onRemovePackage = { pkg ->
+                val updated = targetPackages - pkg
+                targetPackages = updated
+                TelemetryRepository.savePackages(context, updated)
+            },
+            onResetDefault = {
+                targetPackages = TelemetryRepository.resetToDefault(context)
+                Toast.makeText(context, "已恢复默认 39 个检测项", Toast.LENGTH_SHORT).show()
+            },
+            onCopyPackage = { pkg -> copyPackageName(context, pkg) }
+        )
+
+        "history" -> HistoryScreen(
+            status = status,
+            records = historyRecords,
+            onBack = {
+                currentPage = "home"
+                triggerScan()
+            },
+            onRestoreOne = { record ->
+                scope.launch {
+                    val (ok, msg) = shizukuManager.restoreRecord(record)
+                    if (ok) {
+                        historyRecords = TelemetryRepository.removeHistoryRecord(context, record.packageName)
+                        Toast.makeText(context, "已恢复：${record.appLabel}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "恢复失败：$msg", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onRestoreAll = {
+                scope.launch {
+                    var okCount = 0
+                    val snapshot = historyRecords.toList()
+                    snapshot.forEach { rec ->
+                        val (ok, _) = shizukuManager.restoreRecord(rec)
+                        if (ok) {
+                            okCount++
+                            historyRecords = TelemetryRepository.removeHistoryRecord(context, rec.packageName)
+                        }
+                    }
+                    Toast.makeText(context, "批量恢复完成：$okCount / ${snapshot.size}", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onClearHistory = {
+                historyRecords = TelemetryRepository.clearHistory(context)
+                Toast.makeText(context, "已清空历史记录", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+}
+
+@Composable
+fun HomeScreen(
+    status: ShizukuStatus,
+    detectedList: List<DetectedComponent>,
+    selectedPackages: Set<String>,
+    historyCount: Int,
+    isScanning: Boolean,
+    onOpenChecklist: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onRefresh: () -> Unit,
+    onStatusCardClick: () -> Unit,
+    onToggleSelect: (String) -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onDisableSelected: () -> Unit,
+    onUninstallSelected: () -> Unit
+) {
+    var showConfirmUninstall by remember { mutableStateOf(false) }
+
+    Scaffold(
+        containerColor = BgSurface,
+        bottomBar = {
+            if (selectedPackages.isNotEmpty()) {
+                Surface(
+                    tonalElevation = 6.dp,
+                    color = Color.White,
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onDisableSelected,
+                            enabled = status == ShizukuStatus.CONNECTED,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Text("停用 (${selectedPackages.size})")
+                        }
+                        Button(
+                            onClick = { showConfirmUninstall = true },
+                            enabled = status == ShizukuStatus.CONNECTED,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3E6900))
+                        ) {
+                            Text("卸载 (${selectedPackages.size})")
+                        }
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 20.dp)
+        ) {
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onOpenChecklist) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = "组件检查清单",
+                        tint = Color(0xFF1F241B)
+                    )
+                }
+                Text(
+                    text = "遥测组件清理",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1F241B),
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onOpenHistory) {
+                    BadgedBox(
+                        badge = {
+                            if (historyCount > 0) {
+                                Badge(containerColor = Color(0xFF3E6900)) {
+                                    Text(historyCount.toString(), color = Color.White)
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = "恢复记录",
+                            tint = Color(0xFF1F241B)
+                        )
+                    }
+                }
+                IconButton(onClick = onRefresh) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "重新扫描",
+                        tint = Color(0xFF1F241B)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            val statusText = when (status) {
+                ShizukuStatus.CONNECTED -> "Shizuku 已连接"
+                ShizukuStatus.CONNECTING -> "Shizuku 连接中..."
+                ShizukuStatus.NO_PERMISSION -> "点击授权 Shizuku"
+                ShizukuStatus.NOT_RUNNING -> "Shizuku 未运行"
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(30.dp))
+                    .clickable { onStatusCardClick() },
+                color = CardGreen,
+                shape = RoundedCornerShape(30.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Surface(color = PillGreen, shape = CircleShape) {
+                            Text(
+                                text = statusText,
+                                color = DarkGreenText,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Text(
+                            text = if (isScanning) "扫描中..." else "${detectedList.size} 个已安装",
+                            fontSize = 36.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DarkGreenText
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier.size(68.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(PillGreen)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .rotate(45f)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(PillGreen)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = DarkGreenText,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "已识别数据泄露组件",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1F241B)
+                )
+                Text(
+                    text = if (selectedPackages.size == detectedList.size && detectedList.isNotEmpty()) "取消全选" else "全选",
+                    fontSize = 14.sp,
+                    color = if (detectedList.isEmpty()) Color(0xFF9EA597) else Color(0xFF3E6900),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = detectedList.isNotEmpty()) { onToggleSelectAll() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (detectedList.isEmpty() && !isScanning) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = Color(0xFF8CB359),
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("清单内未检测到已安装遥测组件", color = MutedText, fontSize = 14.sp)
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    items(detectedList, key = { it.packageName }) { item ->
+                        val checked = item.packageName in selectedPackages
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable { onToggleSelect(item.packageName) },
+                            color = Color.White,
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = item.appLabel,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF1F241B),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (item.isDisabled) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Surface(
+                                                color = SubtleBtnBg,
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "已停用",
+                                                    fontSize = 11.sp,
+                                                    color = MutedText,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = item.packageName,
+                                        fontSize = 12.sp,
+                                        color = MutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { onToggleSelect(item.packageName) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showConfirmUninstall) {
+        AlertDialog(
+            onDismissRequest = { showConfirmUninstall = false },
+            title = { Text("确认卸载所选组件？") },
+            text = {
+                Text("将卸载 ${selectedPackages.size} 个组件并自动记入“恢复记录”，随时可一键还原。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showConfirmUninstall = false
+                    onUninstallSelected()
+                }) { Text("确认卸载") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmUninstall = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+@Composable
+fun HistoryScreen(
+    status: ShizukuStatus,
+    records: List<CleanupRecord>,
+    onBack: () -> Unit,
+    onRestoreOne: (CleanupRecord) -> Unit,
+    onRestoreAll: () -> Unit,
+    onClearHistory: () -> Unit
+) {
+    val dateFormatter = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+    var showConfirmRestoreAll by remember { mutableStateOf(false) }
+
+    Scaffold(containerColor = BgSurface) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 20.dp)
+        ) {
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(SubtleBtnBg)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = Color(0xFF1F241B)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (records.isNotEmpty()) {
+                        IconButton(
+                            onClick = onClearHistory,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(SubtleBtnBg)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = "清空记录",
+                                tint = Color(0xFF1F241B)
+                            )
+                        }
+                        Surface(
+                            color = if (status == ShizukuStatus.CONNECTED) CardGreen else SubtleBtnBg,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .height(44.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = status == ShizukuStatus.CONNECTED) {
+                                    showConfirmRestoreAll = true
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Restore,
+                                    contentDescription = null,
+                                    tint = DarkGreenText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "全部恢复",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = DarkGreenText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Text(
+                text = "清理恢复记录",
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Normal,
+                color = Color(0xFF1F241B)
+            )
+            Text(
+                text = "共 ${records.size} 条记录 · 需保持 Shizuku 已连接以执行还原",
+                fontSize = 13.sp,
+                color = MutedText,
+                modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+            )
+
+            if (records.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("暂无卸载或停用记录", color = MutedText, fontSize = 14.sp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    items(records, key = { it.packageName }) { record ->
+                        Surface(
+                            color = Color.White,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = record.appLabel,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF1F241B),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Surface(
+                                            color = SubtleBtnBg,
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = if (record.action == CleanupAction.UNINSTALLED) "已卸载" else "已停用",
+                                                fontSize = 11.sp,
+                                                color = MutedText,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = record.packageName,
+                                        fontSize = 12.sp,
+                                        color = MutedText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "操作时间：${dateFormatter.format(Date(record.timestamp))}",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF8A9282),
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(10.dp))
+
+                                FilledTonalButton(
+                                    onClick = { onRestoreOne(record) },
+                                    enabled = status == ShizukuStatus.CONNECTED,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = CardGreen,
+                                        contentColor = DarkGreenText
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Text("恢复", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showConfirmRestoreAll) {
+        AlertDialog(
+            onDismissRequest = { showConfirmRestoreAll = false },
+            title = { Text("一键恢复全部记录？") },
+            text = { Text("将依次恢复列表中的全部 ${records.size} 个系统组件。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showConfirmRestoreAll = false
+                    onRestoreAll()
+                }) { Text("确认恢复") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmRestoreAll = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+@Composable
+fun ChecklistScreen(
+    packages: List<String>,
+    installedSet: Set<String>,
+    onBack: () -> Unit,
+    onAddPackages: (String) -> Unit,
+    onRemovePackage: (String) -> Unit,
+    onResetDefault: () -> Unit,
+    onCopyPackage: (String) -> Unit
+) {
+    var showAddDialog by remember { mutableStateOf(false) }
+    var inputPkg by remember { mutableStateOf("") }
+
+    Scaffold(containerColor = BgSurface) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 20.dp)
+        ) {
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(SubtleBtnBg)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = Color(0xFF1F241B)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    IconButton(
+                        onClick = onResetDefault,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(SubtleBtnBg)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RestartAlt,
+                            contentDescription = "恢复默认清单",
+                            tint = Color(0xFF1F241B)
+                        )
+                    }
+                    IconButton(
+                        onClick = { showAddDialog = true },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(CardGreen)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "添加包名",
+                            tint = DarkGreenText
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Text(
+                text = "组件检查清单",
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Normal,
+                color = Color(0xFF1F241B)
+            )
+            Text(
+                text = "当前监控 ${packages.size} 个包名 · 点击条目可复制",
+                fontSize = 13.sp,
+                color = MutedText,
+                modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+            )
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                items(packages, key = { it }) { pkg ->
+                    val isInstalled = pkg in installedSet
+                    Surface(
+                        color = Color.White,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onCopyPackage(pkg) }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pkg,
+                                    fontSize = 14.sp,
+                                    color = Color(0xFF1F241B),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isInstalled) "本机已安装" else "未安装",
+                                    fontSize = 12.sp,
+                                    color = if (isInstalled) Color(0xFF3E6900) else MutedText
+                                )
+                            }
+                            IconButton(onClick = { onRemovePackage(pkg) }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "移除",
+                                    tint = MutedText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("添加检测包名") },
+            text = {
+                OutlinedTextField(
+                    value = inputPkg,
+                    onValueChange = { inputPkg = it },
+                    placeholder = { Text("支持单个或直接粘贴多行/JSON列表") },
+                    maxLines = 5
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onAddPackages(inputPkg)
+                    inputPkg = ""
+                    showAddDialog = false
+                }) { Text("添加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("取消") }
+            }
+        )
+    }
+}
