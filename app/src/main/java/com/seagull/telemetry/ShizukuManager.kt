@@ -26,7 +26,8 @@ data class DetectedComponent(
 
 data class ScanSnapshot(
     val systemComponents: List<DetectedComponent> = emptyList(),
-    val systemApps: List<DetectedComponent> = emptyList()
+    val systemApps: List<DetectedComponent> = emptyList(),
+    val preinstalledApps: List<DetectedComponent> = emptyList()
 )
 
 class ShizukuManager(private val context: Context) {
@@ -52,7 +53,7 @@ class ShizukuManager(private val context: Context) {
             .daemon(false)
             .processNameSuffix("seagull_shell")
             .debuggable(false)
-            .version(10002)
+            .version(10004)
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -175,7 +176,8 @@ class ShizukuManager(private val context: Context) {
 
     suspend fun scanAllTargets(
         systemComponents: List<String>,
-        systemApps: List<String>
+        systemApps: List<String>,
+        preinstalledApps: List<String>
     ): ScanSnapshot = withContext(Dispatchers.IO) {
         val installedSet = mutableSetOf<String>()
         val disabledSet = mutableSetOf<String>()
@@ -222,7 +224,8 @@ class ShizukuManager(private val context: Context) {
 
         ScanSnapshot(
             systemComponents = resolve(systemComponents),
-            systemApps = resolve(systemApps)
+            systemApps = resolve(systemApps),
+            preinstalledApps = resolve(preinstalledApps)
         )
     }
 

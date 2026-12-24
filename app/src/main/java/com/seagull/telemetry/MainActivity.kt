@@ -107,6 +107,8 @@ fun ListTypeTabs(
     activeTab: PackageListType,
     componentsCount: Int,
     appsCount: Int,
+    preinstalledCount: Int,
+    countSuffix: String,
     onSelect: (PackageListType) -> Unit
 ) {
     Surface(
@@ -122,7 +124,8 @@ fun ListTypeTabs(
         ) {
             listOf(
                 PackageListType.SYSTEM_COMPONENTS to componentsCount,
-                PackageListType.SYSTEM_APPS to appsCount
+                PackageListType.SYSTEM_APPS to appsCount,
+                PackageListType.PREINSTALLED_APPS to preinstalledCount
             ).forEach { (type, count) ->
                 val selected = activeTab == type
                 Surface(
@@ -133,17 +136,23 @@ fun ListTypeTabs(
                         .clip(RoundedCornerShape(14.dp))
                         .clickable { onSelect(type) }
                 ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
-                        contentAlignment = Alignment.Center
+                    Column(
+                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "${type.title} ($count)",
-                            fontSize = 13.sp,
+                            text = type.title,
+                            fontSize = 12.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (selected) DarkGreenText else MutedText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "$count$countSuffix",
+                            fontSize = 11.sp,
+                            color = if (selected) DarkGreenText.copy(alpha = 0.8f) else MutedText.copy(alpha = 0.8f),
+                            maxLines = 1
                         )
                     }
                 }
@@ -167,6 +176,9 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
     var systemAppPackages by remember {
         mutableStateOf(TelemetryRepository.loadPackages(context, PackageListType.SYSTEM_APPS))
     }
+    var preinstalledAppPackages by remember {
+        mutableStateOf(TelemetryRepository.loadPackages(context, PackageListType.PREINSTALLED_APPS))
+    }
     var historyRecords by remember { mutableStateOf(TelemetryRepository.loadHistory(context)) }
     var scanSnapshot by remember { mutableStateOf(ScanSnapshot()) }
     var selectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -175,23 +187,29 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
     val activeDetectedList = when (activeTab) {
         PackageListType.SYSTEM_COMPONENTS -> scanSnapshot.systemComponents
         PackageListType.SYSTEM_APPS -> scanSnapshot.systemApps
+        PackageListType.PREINSTALLED_APPS -> scanSnapshot.preinstalledApps
     }
 
     fun triggerScan() {
         scope.launch {
             isScanning = true
-            val result = shizukuManager.scanAllTargets(systemComponentPackages, systemAppPackages)
+            val result = shizukuManager.scanAllTargets(
+                systemComponentPackages,
+                systemAppPackages,
+                preinstalledAppPackages
+            )
             scanSnapshot = result
             val activePkgs = when (activeTab) {
                 PackageListType.SYSTEM_COMPONENTS -> result.systemComponents
                 PackageListType.SYSTEM_APPS -> result.systemApps
+                PackageListType.PREINSTALLED_APPS -> result.preinstalledApps
             }.map { it.packageName }.toSet()
             selectedPackages = selectedPackages.intersect(activePkgs)
             isScanning = false
         }
     }
 
-    LaunchedEffect(status, systemComponentPackages, systemAppPackages) {
+    LaunchedEffect(status, systemComponentPackages, systemAppPackages, preinstalledAppPackages) {
         triggerScan()
     }
 
@@ -202,6 +220,7 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
             activeTab = activeTab,
             componentsInstalledCount = scanSnapshot.systemComponents.size,
             appsInstalledCount = scanSnapshot.systemApps.size,
+            preinstalledInstalledCount = scanSnapshot.preinstalledApps.size,
             detectedList = activeDetectedList,
             selectedPackages = selectedPackages,
             historyCount = historyRecords.size,
@@ -296,24 +315,25 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
             activeTab = activeTab,
             systemComponents = systemComponentPackages,
             systemApps = systemAppPackages,
-            installedSet = (scanSnapshot.systemComponents + scanSnapshot.systemApps)
+            preinstalledApps = preinstalledAppPackages,
+            installedSet = (scanSnapshot.systemComponents + scanSnapshot.systemApps + scanSnapshot.preinstalledApps)
                 .map { it.packageName }.toSet(),
             onSwitchTab = { activeTab = it },
             onBack = { currentPage = "home" },
             onAddPackages = { type, rawInput ->
-                val currentList = if (type == PackageListType.SYSTEM_COMPONENTS) {
-                    systemComponentPackages
-                } else {
-                    systemAppPackages
+                val currentList = when (type) {
+                    PackageListType.SYSTEM_COMPONENTS -> systemComponentPackages
+                    PackageListType.SYSTEM_APPS -> systemAppPackages
+                    PackageListType.PREINSTALLED_APPS -> preinstalledAppPackages
                 }
                 val parsed = TelemetryRepository.parsePackagesInput(rawInput)
                 val toAdd = parsed.filter { it !in currentList }
                 if (toAdd.isNotEmpty()) {
                     val updated = toAdd + currentList
-                    if (type == PackageListType.SYSTEM_COMPONENTS) {
-                        systemComponentPackages = updated
-                    } else {
-                        systemAppPackages = updated
+                    when (type) {
+                        PackageListType.SYSTEM_COMPONENTS -> systemComponentPackages = updated
+                        PackageListType.SYSTEM_APPS -> systemAppPackages = updated
+                        PackageListType.PREINSTALLED_APPS -> preinstalledAppPackages = updated
                     }
                     TelemetryRepository.savePackages(context, type, updated)
                     Toast.makeText(context, "已向${type.title}新增 ${toAdd.size} 个包名", Toast.LENGTH_SHORT).show()
@@ -322,22 +342,30 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
                 }
             },
             onRemovePackage = { type, pkg ->
-                if (type == PackageListType.SYSTEM_COMPONENTS) {
-                    val updated = systemComponentPackages - pkg
-                    systemComponentPackages = updated
-                    TelemetryRepository.savePackages(context, type, updated)
-                } else {
-                    val updated = systemAppPackages - pkg
-                    systemAppPackages = updated
-                    TelemetryRepository.savePackages(context, type, updated)
+                when (type) {
+                    PackageListType.SYSTEM_COMPONENTS -> {
+                        val updated = systemComponentPackages - pkg
+                        systemComponentPackages = updated
+                        TelemetryRepository.savePackages(context, type, updated)
+                    }
+                    PackageListType.SYSTEM_APPS -> {
+                        val updated = systemAppPackages - pkg
+                        systemAppPackages = updated
+                        TelemetryRepository.savePackages(context, type, updated)
+                    }
+                    PackageListType.PREINSTALLED_APPS -> {
+                        val updated = preinstalledAppPackages - pkg
+                        preinstalledAppPackages = updated
+                        TelemetryRepository.savePackages(context, type, updated)
+                    }
                 }
             },
             onResetDefault = { type ->
                 val defaults = TelemetryRepository.resetToDefault(context, type)
-                if (type == PackageListType.SYSTEM_COMPONENTS) {
-                    systemComponentPackages = defaults
-                } else {
-                    systemAppPackages = defaults
+                when (type) {
+                    PackageListType.SYSTEM_COMPONENTS -> systemComponentPackages = defaults
+                    PackageListType.SYSTEM_APPS -> systemAppPackages = defaults
+                    PackageListType.PREINSTALLED_APPS -> preinstalledAppPackages = defaults
                 }
                 Toast.makeText(context, "已恢复默认${type.title}（${defaults.size} 项）", Toast.LENGTH_SHORT).show()
             },
@@ -391,6 +419,7 @@ fun HomeScreen(
     activeTab: PackageListType,
     componentsInstalledCount: Int,
     appsInstalledCount: Int,
+    preinstalledInstalledCount: Int,
     detectedList: List<DetectedComponent>,
     selectedPackages: Set<String>,
     historyCount: Int,
@@ -579,11 +608,12 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 清单切换：系统组件清单 / 系统App清单
             ListTypeTabs(
                 activeTab = activeTab,
                 componentsCount = componentsInstalledCount,
                 appsCount = appsInstalledCount,
+                preinstalledCount = preinstalledInstalledCount,
+                countSuffix = " 个",
                 onSelect = onSwitchTab
             )
 
@@ -595,10 +625,10 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (activeTab == PackageListType.SYSTEM_COMPONENTS) {
-                        "已识别系统组件"
-                    } else {
-                        "已识别系统 App"
+                    text = when (activeTab) {
+                        PackageListType.SYSTEM_COMPONENTS -> "已识别系统组件"
+                        PackageListType.SYSTEM_APPS -> "已识别系统 App"
+                        PackageListType.PREINSTALLED_APPS -> "已识别预装 App"
                     },
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Medium,
@@ -937,6 +967,7 @@ fun ChecklistScreen(
     activeTab: PackageListType,
     systemComponents: List<String>,
     systemApps: List<String>,
+    preinstalledApps: List<String>,
     installedSet: Set<String>,
     onSwitchTab: (PackageListType) -> Unit,
     onBack: () -> Unit,
@@ -948,10 +979,10 @@ fun ChecklistScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var inputPkg by remember { mutableStateOf("") }
 
-    val packages = if (activeTab == PackageListType.SYSTEM_COMPONENTS) {
-        systemComponents
-    } else {
-        systemApps
+    val packages = when (activeTab) {
+        PackageListType.SYSTEM_COMPONENTS -> systemComponents
+        PackageListType.SYSTEM_APPS -> systemApps
+        PackageListType.PREINSTALLED_APPS -> preinstalledApps
     }
 
     Scaffold(containerColor = BgSurface) { padding ->
@@ -1031,6 +1062,8 @@ fun ChecklistScreen(
                 activeTab = activeTab,
                 componentsCount = systemComponents.size,
                 appsCount = systemApps.size,
+                preinstalledCount = preinstalledApps.size,
+                countSuffix = " 项",
                 onSelect = onSwitchTab
             )
 

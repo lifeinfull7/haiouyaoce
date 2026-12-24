@@ -6,7 +6,8 @@ import org.json.JSONObject
 
 enum class PackageListType(val title: String) {
     SYSTEM_COMPONENTS("系统组件清单"),
-    SYSTEM_APPS("系统App清单")
+    SYSTEM_APPS("系统App清单"),
+    PREINSTALLED_APPS("预装App清单")
 }
 
 enum class CleanupAction {
@@ -25,6 +26,7 @@ object TelemetryRepository {
     private const val PREF_NAME = "seagull_telemetry_prefs"
     private const val KEY_SYSTEM_COMPONENTS = "target_packages"
     private const val KEY_SYSTEM_APPS = "system_app_packages"
+    private const val KEY_PREINSTALLED_APPS = "preinstalled_app_packages"
     private const val KEY_HISTORY = "cleanup_history"
 
     val DEFAULT_SYSTEM_COMPONENTS: List<String> = listOf(
@@ -86,14 +88,32 @@ object TelemetryRepository {
         "com.coloros.compass2"
     )
 
+    val DEFAULT_PREINSTALLED_APPS: List<String> = listOf(
+        "com.linkedin.android",
+        "com.amazon.mShop.android.shopping",
+        "com.coloros.onekeylockscreen",
+        "com.coloros.gamespaceui",
+        "com.amazon.mp3",
+        "com.booking",
+        "com.google.android.apps.tachyon",
+        "com.google.android.apps.podcasts",
+        "com.google.android.apps.magazines",
+        "com.google.android.apps.subscriptions.red",
+        "com.google.android.videos",
+        "com.amazon.avod.thirdpartyclient",
+        "com.tencent.igoppo"
+    )
+
     private fun keyFor(type: PackageListType): String = when (type) {
         PackageListType.SYSTEM_COMPONENTS -> KEY_SYSTEM_COMPONENTS
         PackageListType.SYSTEM_APPS -> KEY_SYSTEM_APPS
+        PackageListType.PREINSTALLED_APPS -> KEY_PREINSTALLED_APPS
     }
 
     fun defaultFor(type: PackageListType): List<String> = when (type) {
         PackageListType.SYSTEM_COMPONENTS -> DEFAULT_SYSTEM_COMPONENTS
         PackageListType.SYSTEM_APPS -> DEFAULT_SYSTEM_APPS
+        PackageListType.PREINSTALLED_APPS -> DEFAULT_PREINSTALLED_APPS
     }
 
     fun loadPackages(context: Context, type: PackageListType): List<String> {
