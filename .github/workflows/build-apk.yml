@@ -30,6 +30,6 @@ jobs:
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: SeagullTelemetry-v1.0.04-Release-APK
+          name: SeagullTelemetry-v1.0.05-Release-APK
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error

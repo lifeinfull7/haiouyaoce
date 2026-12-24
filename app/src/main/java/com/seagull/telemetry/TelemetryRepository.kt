@@ -19,7 +19,8 @@ data class CleanupRecord(
     val packageName: String,
     val appLabel: String,
     val action: CleanupAction,
-    val timestamp: Long
+    val timestamp: Long,
+    val listType: PackageListType = PackageListType.SYSTEM_COMPONENTS
 )
 
 object TelemetryRepository {
@@ -141,19 +142,33 @@ object TelemetryRepository {
     fun loadHistory(context: Context): List<CleanupRecord> {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
+        val sysAppsSet = loadPackages(context, PackageListType.SYSTEM_APPS).toSet() + DEFAULT_SYSTEM_APPS
+        val preAppsSet = loadPackages(context, PackageListType.PREINSTALLED_APPS).toSet() + DEFAULT_PREINSTALLED_APPS
+
         return runCatching {
             val array = JSONArray(raw)
             buildList {
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
+                    val pkg = obj.getString("pkg")
+                    val listType = obj.optString("listType", "")
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { rawType ->
+                            runCatching { PackageListType.valueOf(rawType) }.getOrNull()
+                        } ?: when (pkg) {
+                            in sysAppsSet -> PackageListType.SYSTEM_APPS
+                            in preAppsSet -> PackageListType.PREINSTALLED_APPS
+                            else -> PackageListType.SYSTEM_COMPONENTS
+                        }
                     add(
                         CleanupRecord(
-                            packageName = obj.getString("pkg"),
-                            appLabel = obj.optString("label", obj.getString("pkg")),
+                            packageName = pkg,
+                            appLabel = obj.optString("label", pkg),
                             action = runCatching {
                                 CleanupAction.valueOf(obj.getString("action"))
                             }.getOrDefault(CleanupAction.UNINSTALLED),
-                            timestamp = obj.optLong("time", System.currentTimeMillis())
+                            timestamp = obj.optLong("time", System.currentTimeMillis()),
+                            listType = listType
                         )
                     )
                 }
@@ -170,6 +185,7 @@ object TelemetryRepository {
                     put("label", record.appLabel)
                     put("action", record.action.name)
                     put("time", record.timestamp)
+                    put("listType", record.listType.name)
                 }
             )
         }
@@ -189,6 +205,12 @@ object TelemetryRepository {
 
     fun removeHistoryRecord(context: Context, packageName: String): List<CleanupRecord> {
         val updated = loadHistory(context).filterNot { it.packageName == packageName }
+        saveHistory(context, updated)
+        return updated
+    }
+
+    fun clearHistoryByType(context: Context, type: PackageListType): List<CleanupRecord> {
+        val updated = loadHistory(context).filterNot { it.listType == type }
         saveHistory(context, updated)
         return updated
     }

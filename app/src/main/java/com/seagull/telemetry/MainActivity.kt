@@ -170,6 +170,7 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
 
     var currentPage by remember { mutableStateOf("home") }
     var activeTab by remember { mutableStateOf(PackageListType.SYSTEM_COMPONENTS) }
+    var historyTab by remember { mutableStateOf(PackageListType.SYSTEM_COMPONENTS) }
     var systemComponentPackages by remember {
         mutableStateOf(TelemetryRepository.loadPackages(context, PackageListType.SYSTEM_COMPONENTS))
     }
@@ -232,7 +233,10 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
                 }
             },
             onOpenChecklist = { currentPage = "checklist" },
-            onOpenHistory = { currentPage = "history" },
+            onOpenHistory = {
+                historyTab = activeTab
+                currentPage = "history"
+            },
             onRefresh = {
                 shizukuManager.refreshStatus(forceRebind = true)
                 triggerScan()
@@ -283,7 +287,7 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
                     val results = shizukuManager.disablePackages(selectedPackages.toList())
                     val now = System.currentTimeMillis()
                     val succeeded = results.filterValues { it }.keys.map { pkg ->
-                        CleanupRecord(pkg, labelMap[pkg] ?: pkg, CleanupAction.DISABLED, now)
+                        CleanupRecord(pkg, labelMap[pkg] ?: pkg, CleanupAction.DISABLED, now, activeTab)
                     }
                     if (succeeded.isNotEmpty()) {
                         historyRecords = TelemetryRepository.addHistoryRecords(context, succeeded)
@@ -299,7 +303,7 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
                     val results = shizukuManager.uninstallPackages(selectedPackages.toList())
                     val now = System.currentTimeMillis()
                     val succeeded = results.filterValues { it }.keys.map { pkg ->
-                        CleanupRecord(pkg, labelMap[pkg] ?: pkg, CleanupAction.UNINSTALLED, now)
+                        CleanupRecord(pkg, labelMap[pkg] ?: pkg, CleanupAction.UNINSTALLED, now, activeTab)
                     }
                     if (succeeded.isNotEmpty()) {
                         historyRecords = TelemetryRepository.addHistoryRecords(context, succeeded)
@@ -374,7 +378,9 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
 
         "history" -> HistoryScreen(
             status = status,
+            activeTab = historyTab,
             records = historyRecords,
+            onSwitchTab = { historyTab = it },
             onBack = {
                 currentPage = "home"
                 triggerScan()
@@ -390,10 +396,10 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
                     }
                 }
             },
-            onRestoreAll = {
+            onRestoreCategory = { type ->
                 scope.launch {
                     var okCount = 0
-                    val snapshot = historyRecords.toList()
+                    val snapshot = historyRecords.filter { it.listType == type }
                     snapshot.forEach { rec ->
                         val (ok, _) = shizukuManager.restoreRecord(rec)
                         if (ok) {
@@ -401,12 +407,12 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
                             historyRecords = TelemetryRepository.removeHistoryRecord(context, rec.packageName)
                         }
                     }
-                    Toast.makeText(context, "批量恢复完成：$okCount / ${snapshot.size}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "${type.title}恢复完成：$okCount / ${snapshot.size}", Toast.LENGTH_SHORT).show()
                 }
             },
-            onClearHistory = {
-                historyRecords = TelemetryRepository.clearHistory(context)
-                Toast.makeText(context, "已清空历史记录", Toast.LENGTH_SHORT).show()
+            onClearCategory = { type ->
+                historyRecords = TelemetryRepository.clearHistoryByType(context, type)
+                Toast.makeText(context, "已清空${type.title}记录", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -756,14 +762,22 @@ fun HomeScreen(
 @Composable
 fun HistoryScreen(
     status: ShizukuStatus,
+    activeTab: PackageListType,
     records: List<CleanupRecord>,
+    onSwitchTab: (PackageListType) -> Unit,
     onBack: () -> Unit,
     onRestoreOne: (CleanupRecord) -> Unit,
-    onRestoreAll: () -> Unit,
-    onClearHistory: () -> Unit
+    onRestoreCategory: (PackageListType) -> Unit,
+    onClearCategory: (PackageListType) -> Unit
 ) {
     val dateFormatter = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
     var showConfirmRestoreAll by remember { mutableStateOf(false) }
+    var showConfirmClear by remember { mutableStateOf(false) }
+
+    val componentsCount = records.count { it.listType == PackageListType.SYSTEM_COMPONENTS }
+    val appsCount = records.count { it.listType == PackageListType.SYSTEM_APPS }
+    val preinstalledCount = records.count { it.listType == PackageListType.PREINSTALLED_APPS }
+    val filteredRecords = records.filter { it.listType == activeTab }
 
     Scaffold(containerColor = BgSurface) { padding ->
         Column(
@@ -794,9 +808,9 @@ fun HistoryScreen(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (records.isNotEmpty()) {
+                    if (filteredRecords.isNotEmpty()) {
                         IconButton(
-                            onClick = onClearHistory,
+                            onClick = { showConfirmClear = true },
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
@@ -804,7 +818,7 @@ fun HistoryScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteSweep,
-                                contentDescription = "清空记录",
+                                contentDescription = "清空本类记录",
                                 tint = Color(0xFF1F241B)
                             )
                         }
@@ -841,7 +855,7 @@ fun HistoryScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             Text(
                 text = "清理恢复记录",
@@ -850,20 +864,31 @@ fun HistoryScreen(
                 color = Color(0xFF1F241B)
             )
             Text(
-                text = "共 ${records.size} 条记录 · 需保持 Shizuku 已连接以执行还原",
+                text = "共 ${records.size} 条记录 · 当前分类 ${filteredRecords.size} 条",
                 fontSize = 13.sp,
                 color = MutedText,
-                modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+                modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
             )
 
-            if (records.isEmpty()) {
+            ListTypeTabs(
+                activeTab = activeTab,
+                componentsCount = componentsCount,
+                appsCount = appsCount,
+                preinstalledCount = preinstalledCount,
+                countSuffix = " 条",
+                onSelect = onSwitchTab
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (filteredRecords.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("暂无卸载或停用记录", color = MutedText, fontSize = 14.sp)
+                    Text("${activeTab.title}暂无卸载或停用记录", color = MutedText, fontSize = 14.sp)
                 }
             } else {
                 LazyColumn(
@@ -871,7 +896,7 @@ fun HistoryScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
-                    items(records, key = { it.packageName }) { record ->
+                    items(filteredRecords, key = { it.packageName }) { record ->
                         Surface(
                             color = Color.White,
                             shape = RoundedCornerShape(18.dp),
@@ -947,16 +972,33 @@ fun HistoryScreen(
     if (showConfirmRestoreAll) {
         AlertDialog(
             onDismissRequest = { showConfirmRestoreAll = false },
-            title = { Text("一键恢复全部记录？") },
-            text = { Text("将依次恢复列表中的全部 ${records.size} 个系统组件。") },
+            title = { Text("一键恢复本类记录？") },
+            text = { Text("将依次恢复「${activeTab.title}」中的全部 ${filteredRecords.size} 条记录。") },
             confirmButton = {
                 TextButton(onClick = {
                     showConfirmRestoreAll = false
-                    onRestoreAll()
+                    onRestoreCategory(activeTab)
                 }) { Text("确认恢复") }
             },
             dismissButton = {
                 TextButton(onClick = { showConfirmRestoreAll = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showConfirmClear) {
+        AlertDialog(
+            onDismissRequest = { showConfirmClear = false },
+            title = { Text("清空本类记录？") },
+            text = { Text("仅清空「${activeTab.title}」的 ${filteredRecords.size} 条历史记录（不影响手机中已停用/卸载的状态和其他分类记录）。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showConfirmClear = false
+                    onClearCategory(activeTab)
+                }) { Text("确认清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmClear = false }) { Text("取消") }
             }
         )
     }
