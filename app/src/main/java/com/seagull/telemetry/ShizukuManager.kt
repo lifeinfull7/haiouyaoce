@@ -24,6 +24,11 @@ data class DetectedComponent(
     val isDisabled: Boolean
 )
 
+data class ScanSnapshot(
+    val systemComponents: List<DetectedComponent> = emptyList(),
+    val systemApps: List<DetectedComponent> = emptyList()
+)
+
 class ShizukuManager(private val context: Context) {
 
     companion object {
@@ -36,35 +41,48 @@ class ShizukuManager(private val context: Context) {
     private val _status = MutableStateFlow(ShizukuStatus.NOT_RUNNING)
     val status: StateFlow<ShizukuStatus> = _status
 
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError
+
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
         Shizuku.UserServiceArgs(
             ComponentName(context.packageName, ShellUserService::class.java.name)
         )
+            .tag("seagull_shell_service")
             .daemon(false)
             .processNameSuffix("seagull_shell")
             .debuggable(false)
-            .version(10001)
+            .version(10002)
     }
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             if (service != null && service.pingBinder()) {
                 shellService = IShellService.Stub.asInterface(service)
+                _lastError.value = null
                 _status.value = ShizukuStatus.CONNECTED
+            } else {
+                _lastError.value = "UserService Binder 无效"
+                _status.value = ShizukuStatus.NOT_RUNNING
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             shellService = null
-            refreshStatus()
+            refreshStatus(forceRebind = false)
         }
     }
 
-    private val binderReceivedListener = Shizuku.OnBinderReceivedListener { refreshStatus() }
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        _lastError.value = null
+        refreshStatus(forceRebind = true)
+    }
+
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         shellService = null
         _status.value = ShizukuStatus.NOT_RUNNING
     }
+
     private val permissionResultListener =
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
             if (requestCode == REQUEST_CODE_SHIZUKU &&
@@ -72,7 +90,7 @@ class ShizukuManager(private val context: Context) {
             ) {
                 bindService()
             } else {
-                refreshStatus()
+                refreshStatus(forceRebind = false)
             }
         }
 
@@ -80,7 +98,7 @@ class ShizukuManager(private val context: Context) {
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
         Shizuku.addRequestPermissionResultListener(permissionResultListener)
-        refreshStatus()
+        refreshStatus(forceRebind = true)
     }
 
     fun unregister() {
@@ -93,50 +111,78 @@ class ShizukuManager(private val context: Context) {
         }
     }
 
-    fun refreshStatus() {
-        if (!Shizuku.pingBinder()) {
+    fun refreshStatus(forceRebind: Boolean = false) {
+        val alive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        if (!alive) {
+            shellService = null
             _status.value = ShizukuStatus.NOT_RUNNING
             return
         }
-        if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-            if (shellService?.asBinder()?.pingBinder() == true) {
+
+        val isPreV11 = runCatching { Shizuku.isPreV11() }.getOrDefault(false)
+        if (isPreV11) {
+            _lastError.value = "Shizuku 版本过旧，请升级至 v11+"
+            _status.value = ShizukuStatus.NOT_RUNNING
+            return
+        }
+
+        val granted = runCatching {
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+
+        if (granted) {
+            val bound = shellService?.asBinder()?.pingBinder() == true
+            if (bound && !forceRebind) {
+                _lastError.value = null
                 _status.value = ShizukuStatus.CONNECTED
-            } else {
+            } else if (!bound && (_status.value != ShizukuStatus.CONNECTING || forceRebind)) {
                 bindService()
             }
         } else {
+            _lastError.value = null
             _status.value = ShizukuStatus.NO_PERMISSION
         }
     }
 
-    fun requestPermission() {
-        if (!Shizuku.pingBinder()) {
+    fun requestPermission(): Boolean {
+        val alive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        if (!alive) {
             _status.value = ShizukuStatus.NOT_RUNNING
-            return
+            return false
         }
-        if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+        val granted = runCatching {
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        if (granted) {
             bindService()
         } else {
-            Shizuku.requestPermission(REQUEST_CODE_SHIZUKU)
+            runCatching { Shizuku.requestPermission(REQUEST_CODE_SHIZUKU) }
+                .onFailure { _lastError.value = it.message }
         }
+        return true
     }
 
     private fun bindService() {
         _status.value = ShizukuStatus.CONNECTING
+        _lastError.value = null
         runCatching {
             Shizuku.bindUserService(userServiceArgs, serviceConnection)
-        }.onFailure {
+        }.onFailure { err ->
+            _lastError.value = err.message ?: "绑定 UserService 失败"
             _status.value = ShizukuStatus.NOT_RUNNING
         }
     }
 
-    suspend fun scanInstalledTargets(targetPackages: List<String>): List<DetectedComponent> =
-        withContext(Dispatchers.IO) {
-            val installedSet = mutableSetOf<String>()
-            val disabledSet = mutableSetOf<String>()
-            val service = shellService
+    suspend fun scanAllTargets(
+        systemComponents: List<String>,
+        systemApps: List<String>
+    ): ScanSnapshot = withContext(Dispatchers.IO) {
+        val installedSet = mutableSetOf<String>()
+        val disabledSet = mutableSetOf<String>()
+        val service = shellService
 
-            if (service != null) {
+        if (service != null) {
+            runCatching {
                 val allOutput = service.exec(arrayOf("pm", "list", "packages", "--user", "0"))
                 allOutput.lineSequence()
                     .map { it.removePrefix("package:").trim() }
@@ -148,15 +194,19 @@ class ShizukuManager(private val context: Context) {
                     .map { it.removePrefix("package:").trim() }
                     .filter { it.isNotEmpty() }
                     .forEach { disabledSet.add(it) }
-            } else {
-                context.packageManager.getInstalledApplications(0).forEach { app ->
-                    installedSet.add(app.packageName)
-                    if (!app.enabled) disabledSet.add(app.packageName)
-                }
             }
+        }
 
-            val pm = context.packageManager
-            targetPackages.filter { it in installedSet }.map { pkg ->
+        if (installedSet.isEmpty()) {
+            context.packageManager.getInstalledApplications(0).forEach { app ->
+                installedSet.add(app.packageName)
+                if (!app.enabled) disabledSet.add(app.packageName)
+            }
+        }
+
+        val pm = context.packageManager
+        fun resolve(targets: List<String>): List<DetectedComponent> {
+            return targets.filter { it in installedSet }.map { pkg ->
                 val label = runCatching {
                     val info = pm.getApplicationInfo(pkg, 0)
                     pm.getApplicationLabel(info).toString()
@@ -170,12 +220,20 @@ class ShizukuManager(private val context: Context) {
             }
         }
 
+        ScanSnapshot(
+            systemComponents = resolve(systemComponents),
+            systemApps = resolve(systemApps)
+        )
+    }
+
     suspend fun uninstallPackages(packages: List<String>): Map<String, Boolean> =
         withContext(Dispatchers.IO) {
             val service = shellService ?: return@withContext emptyMap()
             packages.filter { PKG_REGEX.matches(it) }.associateWith { pkg ->
-                val res = service.exec(arrayOf("pm", "uninstall", "-k", "--user", "0", pkg))
-                res.contains("Success", ignoreCase = true)
+                runCatching {
+                    val res = service.exec(arrayOf("pm", "uninstall", "-k", "--user", "0", pkg))
+                    res.contains("Success", ignoreCase = true)
+                }.getOrDefault(false)
             }
         }
 
@@ -183,8 +241,10 @@ class ShizukuManager(private val context: Context) {
         withContext(Dispatchers.IO) {
             val service = shellService ?: return@withContext emptyMap()
             packages.filter { PKG_REGEX.matches(it) }.associateWith { pkg ->
-                val res = service.exec(arrayOf("pm", "disable-user", "--user", "0", pkg))
-                res.contains("disabled", ignoreCase = true) && !res.contains("Exception", ignoreCase = true)
+                runCatching {
+                    val res = service.exec(arrayOf("pm", "disable-user", "--user", "0", pkg))
+                    res.contains("disabled", ignoreCase = true) && !res.contains("Exception", ignoreCase = true)
+                }.getOrDefault(false)
             }
         }
 
@@ -195,18 +255,20 @@ class ShizukuManager(private val context: Context) {
                 return@withContext (false to "无效包名")
             }
 
-            val output = when (record.action) {
-                CleanupAction.UNINSTALLED -> {
-                    val installRes = service.exec(
-                        arrayOf("cmd", "package", "install-existing", "--user", "0", record.packageName)
-                    )
-                    service.exec(arrayOf("pm", "enable", "--user", "0", record.packageName))
-                    installRes
+            val output = runCatching {
+                when (record.action) {
+                    CleanupAction.UNINSTALLED -> {
+                        val installRes = service.exec(
+                            arrayOf("cmd", "package", "install-existing", "--user", "0", record.packageName)
+                        )
+                        service.exec(arrayOf("pm", "enable", "--user", "0", record.packageName))
+                        installRes
+                    }
+                    CleanupAction.DISABLED -> {
+                        service.exec(arrayOf("pm", "enable", "--user", "0", record.packageName))
+                    }
                 }
-                CleanupAction.DISABLED -> {
-                    service.exec(arrayOf("pm", "enable", "--user", "0", record.packageName))
-                }
-            }
+            }.getOrElse { "ERROR: ${it.message}" }
 
             val success = (output.contains("installed", ignoreCase = true) ||
                 output.contains("enabled", ignoreCase = true) ||

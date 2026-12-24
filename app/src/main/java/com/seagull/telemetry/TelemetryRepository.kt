@@ -4,6 +4,11 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
+enum class PackageListType(val title: String) {
+    SYSTEM_COMPONENTS("系统组件清单"),
+    SYSTEM_APPS("系统App清单")
+}
+
 enum class CleanupAction {
     UNINSTALLED,
     DISABLED
@@ -18,10 +23,11 @@ data class CleanupRecord(
 
 object TelemetryRepository {
     private const val PREF_NAME = "seagull_telemetry_prefs"
-    private const val KEY_PACKAGES = "target_packages"
+    private const val KEY_SYSTEM_COMPONENTS = "target_packages"
+    private const val KEY_SYSTEM_APPS = "system_app_packages"
     private const val KEY_HISTORY = "cleanup_history"
 
-    val DEFAULT_PACKAGES: List<String> = listOf(
+    val DEFAULT_SYSTEM_COMPONENTS: List<String> = listOf(
         "com.coloros.healthcheck",
         "com.coloros.activation",
         "com.coloros.logkit",
@@ -63,20 +69,48 @@ object TelemetryRepository {
         "com.google.mainline.telemetry"
     )
 
-    fun loadPackages(context: Context): List<String> {
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val saved = prefs.getStringSet(KEY_PACKAGES, null)
-        return if (saved == null) DEFAULT_PACKAGES else saved.sorted()
+    val DEFAULT_SYSTEM_APPS: List<String> = listOf(
+        "com.coloros.calculator",
+        "com.coloros.soundrecorder",
+        "com.oppo.ota",
+        "com.coloros.video",
+        "com.coloros.backuprestore",
+        "com.heytap.cast",
+        "com.oppo.quicksearchbox",
+        "com.coloros.weather2",
+        "com.google.android.contacts",
+        "com.coloros.filemanager",
+        "com.coloros.gallery3d",
+        "com.heytap.music",
+        "com.coloros.securepay",
+        "com.coloros.compass2"
+    )
+
+    private fun keyFor(type: PackageListType): String = when (type) {
+        PackageListType.SYSTEM_COMPONENTS -> KEY_SYSTEM_COMPONENTS
+        PackageListType.SYSTEM_APPS -> KEY_SYSTEM_APPS
     }
 
-    fun savePackages(context: Context, packages: List<String>) {
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putStringSet(KEY_PACKAGES, packages.toSet()).apply()
+    fun defaultFor(type: PackageListType): List<String> = when (type) {
+        PackageListType.SYSTEM_COMPONENTS -> DEFAULT_SYSTEM_COMPONENTS
+        PackageListType.SYSTEM_APPS -> DEFAULT_SYSTEM_APPS
     }
 
-    fun resetToDefault(context: Context): List<String> {
-        savePackages(context, DEFAULT_PACKAGES)
-        return DEFAULT_PACKAGES
+    fun loadPackages(context: Context, type: PackageListType): List<String> {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getStringSet(keyFor(type), null)
+        return if (saved == null) defaultFor(type) else saved.sorted()
+    }
+
+    fun savePackages(context: Context, type: PackageListType, packages: List<String>) {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putStringSet(keyFor(type), packages.toSet()).apply()
+    }
+
+    fun resetToDefault(context: Context, type: PackageListType): List<String> {
+        val defaults = defaultFor(type)
+        savePackages(context, type, defaults)
+        return defaults
     }
 
     fun parsePackagesInput(raw: String): List<String> {

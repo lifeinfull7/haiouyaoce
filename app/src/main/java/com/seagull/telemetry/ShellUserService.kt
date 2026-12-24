@@ -1,12 +1,19 @@
 package com.seagull.telemetry
 
+import android.content.Context
 import androidx.annotation.Keep
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import kotlin.system.exitProcess
 
 @Keep
-class ShellUserService : IShellService.Stub() {
+class ShellUserService : IShellService.Stub {
+
+    @Keep
+    constructor() : super()
+
+    @Keep
+    constructor(@Suppress("UNUSED_PARAMETER") context: Context) : super()
 
     override fun destroy() {
         exitProcess(0)

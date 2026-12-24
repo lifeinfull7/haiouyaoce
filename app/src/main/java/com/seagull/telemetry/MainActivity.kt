@@ -85,6 +85,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        shizukuManager.refreshStatus(forceRebind = false)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         shizukuManager.unregister()
@@ -98,47 +103,145 @@ private fun copyPackageName(context: Context, pkg: String) {
 }
 
 @Composable
+fun ListTypeTabs(
+    activeTab: PackageListType,
+    componentsCount: Int,
+    appsCount: Int,
+    onSelect: (PackageListType) -> Unit
+) {
+    Surface(
+        color = SubtleBtnBg,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(
+                PackageListType.SYSTEM_COMPONENTS to componentsCount,
+                PackageListType.SYSTEM_APPS to appsCount
+            ).forEach { (type, count) ->
+                val selected = activeTab == type
+                Surface(
+                    color = if (selected) CardGreen else Color.Transparent,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelect(type) }
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${type.title} ($count)",
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) DarkGreenText else MutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val status by shizukuManager.status.collectAsState()
+    val lastError by shizukuManager.lastError.collectAsState()
 
     var currentPage by remember { mutableStateOf("home") }
-    var targetPackages by remember { mutableStateOf(TelemetryRepository.loadPackages(context)) }
+    var activeTab by remember { mutableStateOf(PackageListType.SYSTEM_COMPONENTS) }
+    var systemComponentPackages by remember {
+        mutableStateOf(TelemetryRepository.loadPackages(context, PackageListType.SYSTEM_COMPONENTS))
+    }
+    var systemAppPackages by remember {
+        mutableStateOf(TelemetryRepository.loadPackages(context, PackageListType.SYSTEM_APPS))
+    }
     var historyRecords by remember { mutableStateOf(TelemetryRepository.loadHistory(context)) }
-    var detectedList by remember { mutableStateOf<List<DetectedComponent>>(emptyList()) }
+    var scanSnapshot by remember { mutableStateOf(ScanSnapshot()) }
     var selectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isScanning by remember { mutableStateOf(false) }
+
+    val activeDetectedList = when (activeTab) {
+        PackageListType.SYSTEM_COMPONENTS -> scanSnapshot.systemComponents
+        PackageListType.SYSTEM_APPS -> scanSnapshot.systemApps
+    }
 
     fun triggerScan() {
         scope.launch {
             isScanning = true
-            detectedList = shizukuManager.scanInstalledTargets(targetPackages)
-            selectedPackages = selectedPackages.intersect(detectedList.map { it.packageName }.toSet())
+            val result = shizukuManager.scanAllTargets(systemComponentPackages, systemAppPackages)
+            scanSnapshot = result
+            val activePkgs = when (activeTab) {
+                PackageListType.SYSTEM_COMPONENTS -> result.systemComponents
+                PackageListType.SYSTEM_APPS -> result.systemApps
+            }.map { it.packageName }.toSet()
+            selectedPackages = selectedPackages.intersect(activePkgs)
             isScanning = false
         }
     }
 
-    LaunchedEffect(status, targetPackages) {
+    LaunchedEffect(status, systemComponentPackages, systemAppPackages) {
         triggerScan()
     }
 
     when (currentPage) {
         "home" -> HomeScreen(
             status = status,
-            detectedList = detectedList,
+            lastError = lastError,
+            activeTab = activeTab,
+            componentsInstalledCount = scanSnapshot.systemComponents.size,
+            appsInstalledCount = scanSnapshot.systemApps.size,
+            detectedList = activeDetectedList,
             selectedPackages = selectedPackages,
             historyCount = historyRecords.size,
             isScanning = isScanning,
+            onSwitchTab = { newTab ->
+                if (activeTab != newTab) {
+                    activeTab = newTab
+                    selectedPackages = emptySet()
+                }
+            },
             onOpenChecklist = { currentPage = "checklist" },
             onOpenHistory = { currentPage = "history" },
             onRefresh = {
-                shizukuManager.refreshStatus()
+                shizukuManager.refreshStatus(forceRebind = true)
                 triggerScan()
             },
             onStatusCardClick = {
-                if (status != ShizukuStatus.CONNECTED) {
-                    shizukuManager.requestPermission()
+                when (status) {
+                    ShizukuStatus.CONNECTED -> {
+                        triggerScan()
+                    }
+                    ShizukuStatus.NO_PERMISSION -> {
+                        shizukuManager.requestPermission()
+                    }
+                    ShizukuStatus.CONNECTING -> {
+                        shizukuManager.refreshStatus(forceRebind = true)
+                    }
+                    ShizukuStatus.NOT_RUNNING -> {
+                        val requested = shizukuManager.requestPermission()
+                        if (!requested) {
+                            val launch = context.packageManager
+                                .getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                            if (launch != null) {
+                                Toast.makeText(context, "正在打开 Shizuku，请先启动服务", Toast.LENGTH_SHORT).show()
+                                context.startActivity(launch)
+                            } else {
+                                Toast.makeText(context, "未检测到 Shizuku，请先安装并启动服务", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
                 }
             },
             onToggleSelect = { pkg ->
@@ -149,15 +252,15 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
                 }
             },
             onToggleSelectAll = {
-                selectedPackages = if (selectedPackages.size == detectedList.size && detectedList.isNotEmpty()) {
+                selectedPackages = if (selectedPackages.size == activeDetectedList.size && activeDetectedList.isNotEmpty()) {
                     emptySet()
                 } else {
-                    detectedList.map { it.packageName }.toSet()
+                    activeDetectedList.map { it.packageName }.toSet()
                 }
             },
             onDisableSelected = {
                 scope.launch {
-                    val labelMap = detectedList.associate { it.packageName to it.appLabel }
+                    val labelMap = activeDetectedList.associate { it.packageName to it.appLabel }
                     val results = shizukuManager.disablePackages(selectedPackages.toList())
                     val now = System.currentTimeMillis()
                     val succeeded = results.filterValues { it }.keys.map { pkg ->
@@ -173,7 +276,7 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
             },
             onUninstallSelected = {
                 scope.launch {
-                    val labelMap = detectedList.associate { it.packageName to it.appLabel }
+                    val labelMap = activeDetectedList.associate { it.packageName to it.appLabel }
                     val results = shizukuManager.uninstallPackages(selectedPackages.toList())
                     val now = System.currentTimeMillis()
                     val succeeded = results.filterValues { it }.keys.map { pkg ->
@@ -190,29 +293,53 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
         )
 
         "checklist" -> ChecklistScreen(
-            packages = targetPackages,
-            installedSet = detectedList.map { it.packageName }.toSet(),
+            activeTab = activeTab,
+            systemComponents = systemComponentPackages,
+            systemApps = systemAppPackages,
+            installedSet = (scanSnapshot.systemComponents + scanSnapshot.systemApps)
+                .map { it.packageName }.toSet(),
+            onSwitchTab = { activeTab = it },
             onBack = { currentPage = "home" },
-            onAddPackages = { rawInput ->
+            onAddPackages = { type, rawInput ->
+                val currentList = if (type == PackageListType.SYSTEM_COMPONENTS) {
+                    systemComponentPackages
+                } else {
+                    systemAppPackages
+                }
                 val parsed = TelemetryRepository.parsePackagesInput(rawInput)
-                val toAdd = parsed.filter { it !in targetPackages }
+                val toAdd = parsed.filter { it !in currentList }
                 if (toAdd.isNotEmpty()) {
-                    val updated = toAdd + targetPackages
-                    targetPackages = updated
-                    TelemetryRepository.savePackages(context, updated)
-                    Toast.makeText(context, "已新增 ${toAdd.size} 个包名", Toast.LENGTH_SHORT).show()
+                    val updated = toAdd + currentList
+                    if (type == PackageListType.SYSTEM_COMPONENTS) {
+                        systemComponentPackages = updated
+                    } else {
+                        systemAppPackages = updated
+                    }
+                    TelemetryRepository.savePackages(context, type, updated)
+                    Toast.makeText(context, "已向${type.title}新增 ${toAdd.size} 个包名", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(context, "未发现可添加的新包名", Toast.LENGTH_SHORT).show()
                 }
             },
-            onRemovePackage = { pkg ->
-                val updated = targetPackages - pkg
-                targetPackages = updated
-                TelemetryRepository.savePackages(context, updated)
+            onRemovePackage = { type, pkg ->
+                if (type == PackageListType.SYSTEM_COMPONENTS) {
+                    val updated = systemComponentPackages - pkg
+                    systemComponentPackages = updated
+                    TelemetryRepository.savePackages(context, type, updated)
+                } else {
+                    val updated = systemAppPackages - pkg
+                    systemAppPackages = updated
+                    TelemetryRepository.savePackages(context, type, updated)
+                }
             },
-            onResetDefault = {
-                targetPackages = TelemetryRepository.resetToDefault(context)
-                Toast.makeText(context, "已恢复默认 39 个检测项", Toast.LENGTH_SHORT).show()
+            onResetDefault = { type ->
+                val defaults = TelemetryRepository.resetToDefault(context, type)
+                if (type == PackageListType.SYSTEM_COMPONENTS) {
+                    systemComponentPackages = defaults
+                } else {
+                    systemAppPackages = defaults
+                }
+                Toast.makeText(context, "已恢复默认${type.title}（${defaults.size} 项）", Toast.LENGTH_SHORT).show()
             },
             onCopyPackage = { pkg -> copyPackageName(context, pkg) }
         )
@@ -260,10 +387,15 @@ fun SeagullTelemetryApp(shizukuManager: ShizukuManager) {
 @Composable
 fun HomeScreen(
     status: ShizukuStatus,
+    lastError: String?,
+    activeTab: PackageListType,
+    componentsInstalledCount: Int,
+    appsInstalledCount: Int,
     detectedList: List<DetectedComponent>,
     selectedPackages: Set<String>,
     historyCount: Int,
     isScanning: Boolean,
+    onSwitchTab: (PackageListType) -> Unit,
     onOpenChecklist: () -> Unit,
     onOpenHistory: () -> Unit,
     onRefresh: () -> Unit,
@@ -365,13 +497,13 @@ fun HomeScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             val statusText = when (status) {
                 ShizukuStatus.CONNECTED -> "Shizuku 已连接"
                 ShizukuStatus.CONNECTING -> "Shizuku 连接中..."
                 ShizukuStatus.NO_PERMISSION -> "点击授权 Shizuku"
-                ShizukuStatus.NOT_RUNNING -> "Shizuku 未运行"
+                ShizukuStatus.NOT_RUNNING -> "Shizuku 未运行（点击连接）"
             }
 
             Surface(
@@ -385,11 +517,11 @@ fun HomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 22.dp),
+                        .padding(horizontal = 24.dp, vertical = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Surface(color = PillGreen, shape = CircleShape) {
                             Text(
                                 text = statusText,
@@ -399,28 +531,38 @@ fun HomeScreen(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.height(18.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
                         Text(
                             text = if (isScanning) "扫描中..." else "${detectedList.size} 个已安装",
-                            fontSize = 36.sp,
+                            fontSize = 34.sp,
                             fontWeight = FontWeight.Bold,
                             color = DarkGreenText
                         )
+                        if (!lastError.isNullOrBlank()) {
+                            Text(
+                                text = lastError,
+                                fontSize = 11.sp,
+                                color = Color(0xFF7A2E00),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
                     }
 
                     Box(
-                        modifier = Modifier.size(68.dp),
+                        modifier = Modifier.size(66.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(54.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(PillGreen)
                         )
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(54.dp)
                                 .rotate(45f)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(PillGreen)
@@ -435,7 +577,17 @@ fun HomeScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // 清单切换：系统组件清单 / 系统App清单
+            ListTypeTabs(
+                activeTab = activeTab,
+                componentsCount = componentsInstalledCount,
+                appsCount = appsInstalledCount,
+                onSelect = onSwitchTab
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -443,8 +595,12 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "已识别数据泄露组件",
-                    fontSize = 19.sp,
+                    text = if (activeTab == PackageListType.SYSTEM_COMPONENTS) {
+                        "已识别系统组件"
+                    } else {
+                        "已识别系统 App"
+                    },
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Medium,
                     color = Color(0xFF1F241B)
                 )
@@ -459,7 +615,7 @@ fun HomeScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             if (detectedList.isEmpty() && !isScanning) {
                 Box(
@@ -476,7 +632,7 @@ fun HomeScreen(
                             modifier = Modifier.size(44.dp)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text("清单内未检测到已安装遥测组件", color = MutedText, fontSize = 14.sp)
+                        Text("${activeTab.title}内未检测到已安装项", color = MutedText, fontSize = 14.sp)
                     }
                 }
             } else {
@@ -550,9 +706,9 @@ fun HomeScreen(
     if (showConfirmUninstall) {
         AlertDialog(
             onDismissRequest = { showConfirmUninstall = false },
-            title = { Text("确认卸载所选组件？") },
+            title = { Text("确认卸载所选项？") },
             text = {
-                Text("将卸载 ${selectedPackages.size} 个组件并自动记入“恢复记录”，随时可一键还原。")
+                Text("将卸载 ${selectedPackages.size} 项并自动记入“恢复记录”，随时可一键还原。")
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -778,16 +934,25 @@ fun HistoryScreen(
 
 @Composable
 fun ChecklistScreen(
-    packages: List<String>,
+    activeTab: PackageListType,
+    systemComponents: List<String>,
+    systemApps: List<String>,
     installedSet: Set<String>,
+    onSwitchTab: (PackageListType) -> Unit,
     onBack: () -> Unit,
-    onAddPackages: (String) -> Unit,
-    onRemovePackage: (String) -> Unit,
-    onResetDefault: () -> Unit,
+    onAddPackages: (PackageListType, String) -> Unit,
+    onRemovePackage: (PackageListType, String) -> Unit,
+    onResetDefault: (PackageListType) -> Unit,
     onCopyPackage: (String) -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var inputPkg by remember { mutableStateOf("") }
+
+    val packages = if (activeTab == PackageListType.SYSTEM_COMPONENTS) {
+        systemComponents
+    } else {
+        systemApps
+    }
 
     Scaffold(containerColor = BgSurface) { padding ->
         Column(
@@ -819,7 +984,7 @@ fun ChecklistScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     IconButton(
-                        onClick = onResetDefault,
+                        onClick = { onResetDefault(activeTab) },
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
@@ -847,11 +1012,11 @@ fun ChecklistScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             Text(
-                text = "组件检查清单",
-                fontSize = 32.sp,
+                text = activeTab.title,
+                fontSize = 30.sp,
                 fontWeight = FontWeight.Normal,
                 color = Color(0xFF1F241B)
             )
@@ -859,8 +1024,17 @@ fun ChecklistScreen(
                 text = "当前监控 ${packages.size} 个包名 · 点击条目可复制",
                 fontSize = 13.sp,
                 color = MutedText,
-                modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+                modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
             )
+
+            ListTypeTabs(
+                activeTab = activeTab,
+                componentsCount = systemComponents.size,
+                appsCount = systemApps.size,
+                onSelect = onSwitchTab
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
@@ -897,7 +1071,7 @@ fun ChecklistScreen(
                                     color = if (isInstalled) Color(0xFF3E6900) else MutedText
                                 )
                             }
-                            IconButton(onClick = { onRemovePackage(pkg) }) {
+                            IconButton(onClick = { onRemovePackage(activeTab, pkg) }) {
                                 Icon(
                                     imageVector = Icons.Outlined.DeleteOutline,
                                     contentDescription = "移除",
@@ -914,7 +1088,7 @@ fun ChecklistScreen(
     if (showAddDialog) {
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
-            title = { Text("添加检测包名") },
+            title = { Text("添加到${activeTab.title}") },
             text = {
                 OutlinedTextField(
                     value = inputPkg,
@@ -925,7 +1099,7 @@ fun ChecklistScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    onAddPackages(inputPkg)
+                    onAddPackages(activeTab, inputPkg)
                     inputPkg = ""
                     showAddDialog = false
                 }) { Text("添加") }
