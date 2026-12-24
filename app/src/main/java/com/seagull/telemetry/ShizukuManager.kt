@@ -36,14 +36,14 @@ class ShizukuManager(private val context: Context) {
     private val _status = MutableStateFlow(ShizukuStatus.NOT_RUNNING)
     val status: StateFlow<ShizukuStatus> = _status
 
-    private val userServiceArgs by lazy {
+    private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
         Shizuku.UserServiceArgs(
             ComponentName(context.packageName, ShellUserService::class.java.name)
         )
             .daemon(false)
             .processNameSuffix("seagull_shell")
             .debuggable(false)
-            .versionCode(1)
+            .version(10001)
     }
 
     private val serviceConnection = object : ServiceConnection {
