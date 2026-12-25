@@ -53,7 +53,7 @@ class ShizukuManager(private val context: Context) {
             .daemon(false)
             .processNameSuffix("seagull_shell")
             .debuggable(false)
-            .version(10006)
+            .version(10007)
     }
 
     private val serviceConnection = object : ServiceConnection {

@@ -12,8 +12,8 @@ android {
         applicationId = "com.seagull.telemetry"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10006
-        versionName = "1.0.06"
+        versionCode = 10007
+        versionName = "1.0.07"
     }
 
     signingConfigs {

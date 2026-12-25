@@ -69,7 +69,9 @@ object TelemetryRepository {
         "com.heytap.openid",
         "com.netflix.partner.activation",
         "com.oplus.powermonitor",
-        "com.google.mainline.telemetry"
+        "com.google.mainline.telemetry",
+        "com.coloros.sau",
+        "com.coloros.sauhelper"
     )
 
     val DEFAULT_SYSTEM_APPS: List<String> = listOf(
@@ -120,7 +122,19 @@ object TelemetryRepository {
     fun loadPackages(context: Context, type: PackageListType): List<String> {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val saved = prefs.getStringSet(keyFor(type), null)
-        return if (saved == null) defaultFor(type) else saved.sorted()
+        if (saved == null) return defaultFor(type)
+        if (type == PackageListType.SYSTEM_COMPONENTS && !prefs.getBoolean("migrated_v10007_sau", false)) {
+            val merged = saved.toMutableSet().apply {
+                add("com.coloros.sau")
+                add("com.coloros.sauhelper")
+            }
+            prefs.edit()
+                .putStringSet(keyFor(type), merged)
+                .putBoolean("migrated_v10007_sau", true)
+                .apply()
+            return merged.sorted()
+        }
+        return saved.sorted()
     }
 
     fun savePackages(context: Context, type: PackageListType, packages: List<String>) {
